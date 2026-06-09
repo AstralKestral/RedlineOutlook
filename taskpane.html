@@ -114,6 +114,19 @@
     #paste-section { display: none; }
 
     .footer-spacer { height: 40px; }
+
+    .chk-row {
+      margin-top: 8px;
+      font-size: 12px;
+      color: #555;
+    }
+    .chk-row label {
+      cursor: pointer;
+    }
+    .chk-row input[type="checkbox"] {
+      margin-right: 6px;
+      vertical-align: middle;
+    }
   </style>
 </head>
 <body>
@@ -123,7 +136,10 @@
   <div class="card">
     <h3>1 &mdash; Draft Redline</h3>
     <p class="tip">Tip: Write your reply first, then click Start Tracking before editing the trailing email below your reply.</p>
-    <p class="tip">Note: Draft Redline replaces body formatting with clean Calibri 11pt. Use Live Editor + Copy if you need to preserve original formatting.</p>
+    <div class="chk-row">
+      <label><input type="checkbox" id="chk-preserve" checked /> Preserve original formatting</label>
+    </div>
+    <p class="tip" style="margin-top:4px;">Uncheck if you experience formatting issues (falls back to clean Arial 10pt).</p>
     <div class="btn-row">
       <button id="btn-start" class="btn-primary" onclick="startTracking()">Start Tracking</button>
       <button id="btn-insert" class="btn-success" onclick="insertRedline()" disabled>Insert Redline</button>
@@ -169,7 +185,8 @@
 // =========================================================
 // STATE
 // =========================================================
-var baseline = null;         // Draft Redline baseline (plain text)
+var baselineHtml = null;     // Draft Redline HTML baseline
+var baselineText = null;     // Draft Redline text baseline
 var editorBaseline = null;   // Live Editor baseline (plain text)
 
 // =========================================================
@@ -178,7 +195,7 @@ var editorBaseline = null;   // Live Editor baseline (plain text)
 function showStatus(msg, type) {
   var bar = document.getElementById("status-bar");
   bar.textContent = msg;
-  bar.className = "status-" + type; // info | success | error
+  bar.className = "status-" + type;
 }
 
 // =========================================================
@@ -194,19 +211,15 @@ function esc(text) {
 // DIFF ENGINE
 // =========================================================
 
-/** Split into word tokens (preserving whitespace boundaries). */
 function tokenize(text) {
   var tokens = text.split(/(\s+)/);
-  // Filter out empty strings but keep whitespace tokens
   return tokens.filter(function(t) { return t.length > 0; });
 }
 
-/** Split into word tokens only (no whitespace tokens). */
 function tokenizeWords(text) {
   return text.split(/\s+/).filter(function(t) { return t.length > 0; });
 }
 
-/** Standard LCS DP table on two arrays. */
 function computeLCS(a, b) {
   var m = a.length, n = b.length;
   var dp = [];
@@ -225,7 +238,6 @@ function computeLCS(a, b) {
   return dp;
 }
 
-/** Backtrack through DP table, return array of ops {type, value} or {type, oldValue, newValue}. */
 function backtrack(dp, a, b) {
   var ops = [];
   var i = a.length, j = b.length;
@@ -245,7 +257,6 @@ function backtrack(dp, a, b) {
   return ops;
 }
 
-/** Jaccard similarity on word sets. */
 function similarity(a, b) {
   var wordsA = tokenizeWords(a.toLowerCase());
   var wordsB = tokenizeWords(b.toLowerCase());
@@ -263,25 +274,11 @@ function similarity(a, b) {
   return union === 0 ? 0 : inter / union;
 }
 
-/**
- * Paragraph-level diff.
- * 1. Split into paragraph arrays by newlines.
- * 2. LCS-align paragraphs.
- * 3. Merge adjacent delete+insert with similarity > 0.4 into "modified".
- * Returns array of ops: {type: 'equal'|'delete'|'insert'|'modified', ...}
- */
-function diffParagraphs(oldText, newText) {
-  var oldParas = oldText.split(/\r?\n/);
-  var newParas = newText.split(/\r?\n/);
+/** Paragraph-level diff on pre-split text arrays. */
+function diffTextArrays(oldTexts, newTexts) {
+  var dp = computeLCS(oldTexts, newTexts);
+  var rawOps = backtrack(dp, oldTexts, newTexts);
 
-  // Trim trailing empty paragraphs that are just artefacts
-  while (oldParas.length > 0 && oldParas[oldParas.length-1].trim() === "") oldParas.pop();
-  while (newParas.length > 0 && newParas[newParas.length-1].trim() === "") newParas.pop();
-
-  var dp = computeLCS(oldParas, newParas);
-  var rawOps = backtrack(dp, oldParas, newParas);
-
-  // Merge adjacent delete+insert into modified if similar enough
   var merged = [];
   var i = 0;
   while (i < rawOps.length) {
@@ -303,7 +300,17 @@ function diffParagraphs(oldText, newText) {
   return merged;
 }
 
-/** Word-level diff within a paragraph. Returns array of {type, value} ops. */
+/** Paragraph-level diff from raw text strings. */
+function diffParagraphs(oldText, newText) {
+  var oldParas = oldText.split(/\r?\n/);
+  var newParas = newText.split(/\r?\n/);
+
+  while (oldParas.length > 0 && oldParas[oldParas.length-1].trim() === "") oldParas.pop();
+  while (newParas.length > 0 && newParas[newParas.length-1].trim() === "") newParas.pop();
+
+  return diffTextArrays(oldParas, newParas);
+}
+
 function diffWords(oldPara, newPara) {
   var a = tokenizeWords(oldPara);
   var b = tokenizeWords(newPara);
@@ -311,13 +318,9 @@ function diffWords(oldPara, newPara) {
   return backtrack(dp, a, b);
 }
 
-/**
- * Generate redline HTML from paragraph ops.
- * Red strikethrough for deletions, blue underline for insertions.
- */
+/** Generate clean Calibri redline HTML (plain-text fallback). */
 function generateRedlineHtml(paraOps) {
-  var html = '<div style="font-family: Calibri, sans-serif; font-size: 11pt; color: #000;">';
-
+  var html = '<div style="font-family: Arial, sans-serif; font-size: 10pt; color: #000;">';
   paraOps.forEach(function(op) {
     html += '<p style="margin: 0 0 0.5em 0;">';
     if (op.type === "equal") {
@@ -339,15 +342,146 @@ function generateRedlineHtml(paraOps) {
         }
       });
     }
-    // Handle empty paragraphs — render as line break
     if (op.type === "equal" && op.value.trim() === "") {
       html += '&nbsp;';
     }
     html += '</p>';
   });
-
   html += '</div>';
   return html;
+}
+
+// =========================================================
+// HTML BLOCK PARSER (FORMAT-PRESERVING)
+// =========================================================
+
+var BLOCK_TAGS = ["p", "div", "table", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "section", "article", "tr", "hr", "br"];
+
+function isBlockTag(tagName) {
+  return BLOCK_TAGS.indexOf(tagName.toLowerCase()) !== -1;
+}
+
+/** Check if an element is a container (has block-level children) that should be recursed into. */
+function isContainer(el) {
+  var tag = el.tagName.toLowerCase();
+  if (tag !== "div" && tag !== "section" && tag !== "article" && tag !== "body") return false;
+  var children = el.childNodes;
+  for (var i = 0; i < children.length; i++) {
+    if (children[i].nodeType === 1 && isBlockTag(children[i].tagName)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Parse HTML string into array of {html, text} blocks. */
+function parseHtmlToBlocks(html) {
+  var blocks = [];
+  try {
+    var parser = new DOMParser();
+    var doc = parser.parseFromString(html, "text/html");
+    var body = doc.body;
+    if (!body) return blocks;
+
+    function walk(parent) {
+      var children = parent.childNodes;
+      for (var i = 0; i < children.length; i++) {
+        var node = children[i];
+        if (node.nodeType === 1) { // Element
+          if (isContainer(node)) {
+            walk(node);
+          } else {
+            var text = (node.textContent || "").replace(/\s+/g, " ").trim();
+            if (text.length > 0) {
+              blocks.push({html: node.outerHTML, text: text});
+            }
+          }
+        } else if (node.nodeType === 3) { // Text node
+          var trimmed = (node.textContent || "").replace(/\s+/g, " ").trim();
+          if (trimmed.length > 0) {
+            blocks.push({html: "<p>" + esc(trimmed) + "</p>", text: trimmed});
+          }
+        }
+      }
+    }
+
+    walk(body);
+  } catch(e) {
+    // Return empty on parse failure
+  }
+  return blocks;
+}
+
+/** Inject inline style into the opening tag of an HTML block. */
+function injectStyle(blockHtml, stylesToAdd) {
+  // Match the opening tag
+  var openTagRegex = /^(<\w[^>]*?)(\/?>)/;
+  var match = blockHtml.match(openTagRegex);
+  if (!match) {
+    return '<div style="' + stylesToAdd + '">' + blockHtml + '</div>';
+  }
+
+  var tagStart = match[1];
+  var tagEnd = match[2];
+  var rest = blockHtml.substring(match[0].length);
+
+  // Check if there's already a style attribute
+  var styleRegex = /style\s*=\s*"([^"]*)"/i;
+  var styleMatch = tagStart.match(styleRegex);
+
+  if (styleMatch) {
+    var existingStyle = styleMatch[1];
+    // Remove trailing semicolon if present, then append
+    var combined = existingStyle.replace(/;\s*$/, "") + "; " + stylesToAdd;
+    tagStart = tagStart.replace(styleRegex, 'style="' + combined + '"');
+  } else {
+    tagStart = tagStart + ' style="' + stylesToAdd + '"';
+  }
+
+  return tagStart + tagEnd + rest;
+}
+
+/** Generate format-preserving redline HTML from blocks and diff ops. */
+function generateHybridRedlineHtml(oldBlocks, newBlocks, ops) {
+  var parts = [];
+  var oldIdx = 0;
+  var newIdx = 0;
+
+  var delStyle = "color: #C00000; text-decoration: line-through;";
+  var insStyle = "color: #2E75B6; text-decoration: underline;";
+
+  for (var i = 0; i < ops.length; i++) {
+    var op = ops[i];
+    if (op.type === "equal") {
+      if (newIdx < newBlocks.length) {
+        parts.push(newBlocks[newIdx].html);
+      }
+      oldIdx++;
+      newIdx++;
+    } else if (op.type === "delete") {
+      if (oldIdx < oldBlocks.length) {
+        parts.push(injectStyle(oldBlocks[oldIdx].html, delStyle));
+      }
+      oldIdx++;
+    } else if (op.type === "insert") {
+      if (newIdx < newBlocks.length) {
+        parts.push(injectStyle(newBlocks[newIdx].html, insStyle));
+      }
+      newIdx++;
+    } else if (op.type === "modified") {
+      // Show old block as strikethrough, then new block as underline
+      if (oldIdx < oldBlocks.length) {
+        parts.push(injectStyle(oldBlocks[oldIdx].html, delStyle));
+      }
+      if (newIdx < newBlocks.length) {
+        parts.push(injectStyle(newBlocks[newIdx].html, insStyle));
+      }
+      oldIdx++;
+      newIdx++;
+    }
+  }
+
+  return "<div>" + parts.join("") + "</div>";
 }
 
 // =========================================================
@@ -357,15 +491,26 @@ function generateRedlineHtml(paraOps) {
 function startTracking() {
   try {
     Office.context.mailbox.item.body.getAsync(
-      Office.CoercionType.Text,
-      function(result) {
-        if (result.status === Office.AsyncResultStatus.Succeeded) {
-          baseline = result.value;
-          document.getElementById("btn-insert").disabled = false;
-          document.getElementById("btn-start").disabled = true;
-          showStatus("Tracking started \u2014 edit the email, then click Insert Redline.", "info");
+      Office.CoercionType.Html,
+      function(htmlResult) {
+        if (htmlResult.status === Office.AsyncResultStatus.Succeeded) {
+          baselineHtml = htmlResult.value;
+
+          Office.context.mailbox.item.body.getAsync(
+            Office.CoercionType.Text,
+            function(textResult) {
+              if (textResult.status === Office.AsyncResultStatus.Succeeded) {
+                baselineText = textResult.value;
+                document.getElementById("btn-insert").disabled = false;
+                document.getElementById("btn-start").disabled = true;
+                showStatus("Tracking started \u2014 edit the email, then click Insert Redline.", "info");
+              } else {
+                showStatus("Error reading text body: " + textResult.error.message, "error");
+              }
+            }
+          );
         } else {
-          showStatus("Error reading email body: " + result.error.message, "error");
+          showStatus("Error reading HTML body: " + htmlResult.error.message, "error");
         }
       }
     );
@@ -375,35 +520,77 @@ function startTracking() {
 }
 
 function insertRedline() {
-  if (!baseline) {
+  if (!baselineHtml && !baselineText) {
     showStatus("No baseline captured. Click Start Tracking first.", "error");
     return;
   }
+
+  var preserveFormat = document.getElementById("chk-preserve").checked;
+
   try {
     Office.context.mailbox.item.body.getAsync(
-      Office.CoercionType.Text,
-      function(result) {
-        if (result.status === Office.AsyncResultStatus.Succeeded) {
-          var current = result.value;
-          var paraOps = diffParagraphs(baseline, current);
-          var redlineHtml = generateRedlineHtml(paraOps);
-
-          Office.context.mailbox.item.body.setAsync(
-            redlineHtml,
-            { coercionType: Office.CoercionType.Html },
-            function(setResult) {
-              if (setResult.status === Office.AsyncResultStatus.Succeeded) {
-                showStatus("Redline inserted successfully.", "success");
-                // Disable to prevent double-insert
-                document.getElementById("btn-insert").disabled = true;
-              } else {
-                showStatus("Error writing redline: " + setResult.error.message, "error");
-              }
-            }
-          );
-        } else {
-          showStatus("Error reading email body: " + result.error.message, "error");
+      Office.CoercionType.Html,
+      function(htmlResult) {
+        if (htmlResult.status !== Office.AsyncResultStatus.Succeeded) {
+          showStatus("Error reading HTML body: " + htmlResult.error.message, "error");
+          return;
         }
+        var currentHtml = htmlResult.value;
+
+        Office.context.mailbox.item.body.getAsync(
+          Office.CoercionType.Text,
+          function(textResult) {
+            if (textResult.status !== Office.AsyncResultStatus.Succeeded) {
+              showStatus("Error reading text body: " + textResult.error.message, "error");
+              return;
+            }
+            var currentText = textResult.value;
+            var redlineHtml;
+
+            if (preserveFormat) {
+              // Format-preserving hybrid approach
+              var oldBlocks = parseHtmlToBlocks(baselineHtml);
+              var newBlocks = parseHtmlToBlocks(currentHtml);
+
+              if (oldBlocks.length === 0 || newBlocks.length === 0) {
+                // Fallback to plain-text if parsing failed
+                showStatus("HTML parsing returned no blocks. Falling back to plain-text mode.", "info");
+                var paraOps = diffParagraphs(baselineText, currentText);
+                redlineHtml = generateRedlineHtml(paraOps);
+              } else {
+                // Extract text arrays from blocks
+                var oldTexts = [];
+                for (var a = 0; a < oldBlocks.length; a++) {
+                  oldTexts.push(oldBlocks[a].text);
+                }
+                var newTexts = [];
+                for (var b = 0; b < newBlocks.length; b++) {
+                  newTexts.push(newBlocks[b].text);
+                }
+
+                var ops = diffTextArrays(oldTexts, newTexts);
+                redlineHtml = generateHybridRedlineHtml(oldBlocks, newBlocks, ops);
+              }
+            } else {
+              // Plain-text fallback (clean Calibri)
+              var paraOpsFallback = diffParagraphs(baselineText, currentText);
+              redlineHtml = generateRedlineHtml(paraOpsFallback);
+            }
+
+            Office.context.mailbox.item.body.setAsync(
+              redlineHtml,
+              { coercionType: Office.CoercionType.Html },
+              function(setResult) {
+                if (setResult.status === Office.AsyncResultStatus.Succeeded) {
+                  showStatus("Redline inserted successfully.", "success");
+                  document.getElementById("btn-insert").disabled = true;
+                } else {
+                  showStatus("Error writing redline: " + setResult.error.message, "error");
+                }
+              }
+            );
+          }
+        );
       }
     );
   } catch (e) {
@@ -412,14 +599,15 @@ function insertRedline() {
 }
 
 function resetTracking() {
-  baseline = null;
+  baselineHtml = null;
+  baselineText = null;
   document.getElementById("btn-insert").disabled = true;
   document.getElementById("btn-start").disabled = false;
   showStatus("Reset. Ready.", "info");
 }
 
 // =========================================================
-// WORKFLOW 2: LIVE EDITOR
+// WORKFLOW 2: LIVE EDITOR (unchanged)
 // =========================================================
 
 function bringToEditor() {
@@ -492,7 +680,6 @@ function copyRedline() {
   var preview = document.getElementById("redline-preview");
   var htmlContent = preview.innerHTML;
 
-  // Try modern clipboard API first
   if (navigator.clipboard && navigator.clipboard.write) {
     try {
       var blob = new Blob([htmlContent], {type: "text/html"});
@@ -503,7 +690,7 @@ function copyRedline() {
       });
       navigator.clipboard.write([item]).then(function() {
         showStatus("Redline HTML copied to clipboard.", "success");
-      }).catch(function(err) {
+      })["catch"](function(err) {
         fallbackCopy(htmlContent);
       });
     } catch (e) {
@@ -515,7 +702,6 @@ function copyRedline() {
 }
 
 function fallbackCopy(htmlContent) {
-  // Fallback: create temporary element and use execCommand
   var temp = document.createElement("div");
   temp.setAttribute("contenteditable", "true");
   temp.innerHTML = htmlContent;
