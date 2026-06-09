@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Redline</title>
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+      font-size: 13px;
+      color: #333;
+      background: #fafafa;
+      padding: 12px;
+      line-height: 1.5;
+    }
+    h2 {
+      font-size: 16px;
+      font-weight: 600;
+      margin-bottom: 12px;
+      color: #0078d4;
+    }
+    h3 {
+      font-size: 14px;
+      font-weight: 600;
+      margin-bottom: 8px;
+      color: #222;
+    }
+    .card {
+      background: #fff;
+      border: 1px solid #e0e0e0;
+      border-radius: 6px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+    .tip {
+      font-size: 11px;
+      color: #666;
+      margin-bottom: 10px;
+      font-style: italic;
+    }
+    .btn-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    button {
+      padding: 7px 14px;
+      border: none;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    button:hover { opacity: 0.85; }
+    button:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    .btn-primary { background: #0078d4; color: #fff; }
+    .btn-secondary { background: #e0e0e0; color: #333; }
+    .btn-success { background: #107c10; color: #fff; }
+    .btn-danger { background: #c00000; color: #fff; }
+
+    textarea {
+      width: 100%;
+      min-height: 120px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      padding: 8px;
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 12px;
+      resize: vertical;
+      margin-top: 6px;
+    }
+
+    #status-bar {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      padding: 8px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      text-align: center;
+      z-index: 100;
+      transition: all 0.3s;
+    }
+    .status-info { background: #e8f4fd; color: #0078d4; }
+    .status-success { background: #dff6dd; color: #107c10; }
+    .status-error { background: #fde7e9; color: #c00000; }
+
+    #redline-preview {
+      margin-top: 10px;
+      padding: 10px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      background: #fff;
+      max-height: 300px;
+      overflow-y: auto;
+      display: none;
+    }
+
+    .section-divider {
+      border: none;
+      border-top: 1px solid #e0e0e0;
+      margin: 4px 0 14px 0;
+    }
+
+    #editor-section { display: none; }
+    #paste-section { display: none; }
+
+    .footer-spacer { height: 40px; }
+  </style>
+</head>
+<body>
+  <h2>Redline</h2>
+
+  <!-- WORKFLOW 1: DRAFT REDLINE -->
+  <div class="card">
+    <h3>1 &mdash; Draft Redline</h3>
+    <p class="tip">Tip: Write your reply first, then click Start Tracking before editing the trailing email below your reply.</p>
+    <p class="tip">Note: Draft Redline replaces body formatting with clean Calibri 11pt. Use Live Editor + Copy if you need to preserve original formatting.</p>
+    <div class="btn-row">
+      <button id="btn-start" class="btn-primary" onclick="startTracking()">Start Tracking</button>
+      <button id="btn-insert" class="btn-success" onclick="insertRedline()" disabled>Insert Redline</button>
+      <button id="btn-reset" class="btn-secondary" onclick="resetTracking()">Reset</button>
+    </div>
+  </div>
+
+  <hr class="section-divider" />
+
+  <!-- WORKFLOW 2: LIVE EDITOR -->
+  <div class="card">
+    <h3>2 &mdash; Live Editor</h3>
+    <p class="tip">Select text in your compose window and bring it here, or paste manually.</p>
+    <div class="btn-row">
+      <button id="btn-bring" class="btn-primary" onclick="bringToEditor()">Bring Selection to Editor</button>
+      <button id="btn-show-paste" class="btn-secondary" onclick="showPasteSection()">Paste Text Manually</button>
+    </div>
+
+    <!-- Paste section -->
+    <div id="paste-section">
+      <textarea id="paste-input" placeholder="Paste the original text here..."></textarea>
+      <div class="btn-row">
+        <button class="btn-primary" onclick="loadPastedText()">Load as Baseline</button>
+      </div>
+    </div>
+
+    <!-- Editor section -->
+    <div id="editor-section">
+      <p style="font-size:11px; color:#666; margin-bottom:4px;"><strong>Original baseline loaded.</strong> Edit below:</p>
+      <textarea id="editor-textarea"></textarea>
+      <div class="btn-row">
+        <button id="btn-gen-redline" class="btn-success" onclick="generateEditorRedline()">Generate Redline</button>
+        <button id="btn-copy-redline" class="btn-primary" onclick="copyRedline()" disabled>Copy Redline HTML</button>
+      </div>
+      <div id="redline-preview"></div>
+    </div>
+  </div>
+
+  <div class="footer-spacer"></div>
+  <div id="status-bar" class="status-info">Ready</div>
+
+<script>
+// =========================================================
+// STATE
+// =========================================================
+var baseline = null;         // Draft Redline baseline (plain text)
+var editorBaseline = null;   // Live Editor baseline (plain text)
+
+// =========================================================
+// STATUS BAR
+// =========================================================
+function showStatus(msg, type) {
+  var bar = document.getElementById("status-bar");
+  bar.textContent = msg;
+  bar.className = "status-" + type; // info | success | error
+}
+
+// =========================================================
+// HTML ENTITY ESCAPE
+// =========================================================
+function esc(text) {
+  var d = document.createElement("div");
+  d.appendChild(document.createTextNode(text));
+  return d.innerHTML;
+}
+
+// =========================================================
+// DIFF ENGINE
+// =========================================================
+
+/** Split into word tokens (preserving whitespace boundaries). */
+function tokenize(text) {
+  var tokens = text.split(/(\s+)/);
+  // Filter out empty strings but keep whitespace tokens
+  return tokens.filter(function(t) { return t.length > 0; });
+}
+
+/** Split into word tokens only (no whitespace tokens). */
+function tokenizeWords(text) {
+  return text.split(/\s+/).filter(function(t) { return t.length > 0; });
+}
+
+/** Standard LCS DP table on two arrays. */
+function computeLCS(a, b) {
+  var m = a.length, n = b.length;
+  var dp = [];
+  for (var i = 0; i <= m; i++) {
+    dp[i] = [];
+    for (var j = 0; j <= n; j++) {
+      if (i === 0 || j === 0) {
+        dp[i][j] = 0;
+      } else if (a[i-1] === b[j-1]) {
+        dp[i][j] = dp[i-1][j-1] + 1;
+      } else {
+        dp[i][j] = Math.max(dp[i-1][j], dp[i][j-1]);
+      }
+    }
+  }
+  return dp;
+}
+
+/** Backtrack through DP table, return array of ops {type, value} or {type, oldValue, newValue}. */
+function backtrack(dp, a, b) {
+  var ops = [];
+  var i = a.length, j = b.length;
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0 && a[i-1] === b[j-1]) {
+      ops.push({type: "equal", value: a[i-1]});
+      i--; j--;
+    } else if (j > 0 && (i === 0 || dp[i][j-1] >= dp[i-1][j])) {
+      ops.push({type: "insert", value: b[j-1]});
+      j--;
+    } else {
+      ops.push({type: "delete", value: a[i-1]});
+      i--;
+    }
+  }
+  ops.reverse();
+  return ops;
+}
+
+/** Jaccard similarity on word sets. */
+function similarity(a, b) {
+  var wordsA = tokenizeWords(a.toLowerCase());
+  var wordsB = tokenizeWords(b.toLowerCase());
+  if (wordsA.length === 0 && wordsB.length === 0) return 1.0;
+  if (wordsA.length === 0 || wordsB.length === 0) return 0.0;
+  var setA = {};
+  wordsA.forEach(function(w) { setA[w] = true; });
+  var setB = {};
+  wordsB.forEach(function(w) { setB[w] = true; });
+  var inter = 0;
+  Object.keys(setA).forEach(function(w) {
+    if (setB[w]) inter++;
+  });
+  var union = Object.keys(setA).length + Object.keys(setB).length - inter;
+  return union === 0 ? 0 : inter / union;
+}
+
+/**
+ * Paragraph-level diff.
+ * 1. Split into paragraph arrays by newlines.
+ * 2. LCS-align paragraphs.
+ * 3. Merge adjacent delete+insert with similarity > 0.4 into "modified".
+ * Returns array of ops: {type: 'equal'|'delete'|'insert'|'modified', ...}
+ */
+function diffParagraphs(oldText, newText) {
+  var oldParas = oldText.split(/\r?\n/);
+  var newParas = newText.split(/\r?\n/);
+
+  // Trim trailing empty paragraphs that are just artefacts
+  while (oldParas.length > 0 && oldParas[oldParas.length-1].trim() === "") oldParas.pop();
+  while (newParas.length > 0 && newParas[newParas.length-1].trim() === "") newParas.pop();
+
+  var dp = computeLCS(oldParas, newParas);
+  var rawOps = backtrack(dp, oldParas, newParas);
+
+  // Merge adjacent delete+insert into modified if similar enough
+  var merged = [];
+  var i = 0;
+  while (i < rawOps.length) {
+    if (i < rawOps.length - 1 &&
+        rawOps[i].type === "delete" && rawOps[i+1].type === "insert" &&
+        similarity(rawOps[i].value, rawOps[i+1].value) > 0.4) {
+      merged.push({type: "modified", oldValue: rawOps[i].value, newValue: rawOps[i+1].value});
+      i += 2;
+    } else if (i < rawOps.length - 1 &&
+               rawOps[i].type === "insert" && rawOps[i+1].type === "delete" &&
+               similarity(rawOps[i+1].value, rawOps[i].value) > 0.4) {
+      merged.push({type: "modified", oldValue: rawOps[i+1].value, newValue: rawOps[i].value});
+      i += 2;
+    } else {
+      merged.push(rawOps[i]);
+      i++;
+    }
+  }
+  return merged;
+}
+
+/** Word-level diff within a paragraph. Returns array of {type, value} ops. */
+function diffWords(oldPara, newPara) {
+  var a = tokenizeWords(oldPara);
+  var b = tokenizeWords(newPara);
+  var dp = computeLCS(a, b);
+  return backtrack(dp, a, b);
+}
+
+/**
+ * Generate redline HTML from paragraph ops.
+ * Red strikethrough for deletions, blue underline for insertions.
+ */
+function generateRedlineHtml(paraOps) {
+  var html = '<div style="font-family: Calibri, sans-serif; font-size: 11pt; color: #000;">';
+
+  paraOps.forEach(function(op) {
+    html += '<p style="margin: 0 0 0.5em 0;">';
+    if (op.type === "equal") {
+      html += esc(op.value);
+    } else if (op.type === "delete") {
+      html += '<span style="color: #C00000; text-decoration: line-through;">' + esc(op.value) + '</span>';
+    } else if (op.type === "insert") {
+      html += '<span style="color: #2E75B6; text-decoration: underline;">' + esc(op.value) + '</span>';
+    } else if (op.type === "modified") {
+      var wordOps = diffWords(op.oldValue, op.newValue);
+      wordOps.forEach(function(wop, idx) {
+        if (idx > 0) html += " ";
+        if (wop.type === "equal") {
+          html += esc(wop.value);
+        } else if (wop.type === "delete") {
+          html += '<span style="color: #C00000; text-decoration: line-through;">' + esc(wop.value) + '</span>';
+        } else if (wop.type === "insert") {
+          html += '<span style="color: #2E75B6; text-decoration: underline;">' + esc(wop.value) + '</span>';
+        }
+      });
+    }
+    // Handle empty paragraphs — render as line break
+    if (op.type === "equal" && op.value.trim() === "") {
+      html += '&nbsp;';
+    }
+    html += '</p>';
+  });
+
+  html += '</div>';
+  return html;
+}
+
+// =========================================================
+// WORKFLOW 1: DRAFT REDLINE
+// =========================================================
+
+function startTracking() {
+  try {
+    Office.context.mailbox.item.body.getAsync(
+      Office.CoercionType.Text,
+      function(result) {
+        if (result.status === Office.AsyncResultStatus.Succeeded) {
+          baseline = result.value;
+          document.getElementById("btn-insert").disabled = false;
+          document.getElementById("btn-start").disabled = true;
+          showStatus("Tracking started \u2014 edit the email, then click Insert Redline.", "info");
+        } else {
+          showStatus("Error reading email body: " + result.error.message, "error");
+        }
+      }
+    );
+  } catch (e) {
+    showStatus("Error: " + e.message, "error");
+  }
+}
+
+function insertRedline() {
+  if (!baseline) {
+    showStatus("No baseline captured. Click Start Tracking first.", "error");
+    return;
+  }
+  try {
+    Office.context.mailbox.item.body.getAsync(
+      Office.CoercionType.Text,
+      function(result) {
+        if (result.status === Office.AsyncResultStatus.Succeeded) {
+          var current = result.value;
+          var paraOps = diffParagraphs(baseline, current);
+          var redlineHtml = generateRedlineHtml(paraOps);
+
+          Office.context.mailbox.item.body.setAsync(
+            redlineHtml,
+            { coercionType: Office.CoercionType.Html },
+            function(setResult) {
+              if (setResult.status === Office.AsyncResultStatus.Succeeded) {
+                showStatus("Redline inserted successfully.", "success");
+                // Disable to prevent double-insert
+                document.getElementById("btn-insert").disabled = true;
+              } else {
+                showStatus("Error writing redline: " + setResult.error.message, "error");
+              }
+            }
+          );
+        } else {
+          showStatus("Error reading email body: " + result.error.message, "error");
+        }
+      }
+    );
+  } catch (e) {
+    showStatus("Error: " + e.message, "error");
+  }
+}
+
+function resetTracking() {
+  baseline = null;
+  document.getElementById("btn-insert").disabled = true;
+  document.getElementById("btn-start").disabled = false;
+  showStatus("Reset. Ready.", "info");
+}
+
+// =========================================================
+// WORKFLOW 2: LIVE EDITOR
+// =========================================================
+
+function bringToEditor() {
+  try {
+    Office.context.mailbox.item.getSelectedDataAsync(
+      Office.CoercionType.Text,
+      function(result) {
+        if (result.status === Office.AsyncResultStatus.Succeeded) {
+          var text = result.value.data;
+          if (!text || text.trim() === "") {
+            showStatus("No text selected. Highlight text in the compose window first.", "error");
+            return;
+          }
+          editorBaseline = text;
+          document.getElementById("editor-textarea").value = text;
+          document.getElementById("editor-section").style.display = "block";
+          document.getElementById("paste-section").style.display = "none";
+          document.getElementById("redline-preview").style.display = "none";
+          document.getElementById("btn-copy-redline").disabled = true;
+          showStatus("Selection loaded into editor. Edit and click Generate Redline.", "success");
+        } else {
+          showStatus("Could not read selection: " + result.error.message + ". Try Paste Text instead.", "error");
+        }
+      }
+    );
+  } catch (e) {
+    showStatus("Error: " + e.message + ". Try Paste Text instead.", "error");
+  }
+}
+
+function showPasteSection() {
+  document.getElementById("paste-section").style.display = "block";
+  document.getElementById("paste-input").value = "";
+  document.getElementById("paste-input").focus();
+  showStatus("Paste the original text, then click Load as Baseline.", "info");
+}
+
+function loadPastedText() {
+  var text = document.getElementById("paste-input").value;
+  if (!text || text.trim() === "") {
+    showStatus("Paste area is empty.", "error");
+    return;
+  }
+  editorBaseline = text;
+  document.getElementById("editor-textarea").value = text;
+  document.getElementById("editor-section").style.display = "block";
+  document.getElementById("paste-section").style.display = "none";
+  document.getElementById("redline-preview").style.display = "none";
+  document.getElementById("btn-copy-redline").disabled = true;
+  showStatus("Baseline loaded into editor. Edit and click Generate Redline.", "success");
+}
+
+function generateEditorRedline() {
+  if (!editorBaseline) {
+    showStatus("No baseline loaded. Bring selection or paste text first.", "error");
+    return;
+  }
+  var current = document.getElementById("editor-textarea").value;
+  var paraOps = diffParagraphs(editorBaseline, current);
+  var redlineHtml = generateRedlineHtml(paraOps);
+
+  var preview = document.getElementById("redline-preview");
+  preview.innerHTML = redlineHtml;
+  preview.style.display = "block";
+  document.getElementById("btn-copy-redline").disabled = false;
+  showStatus("Redline generated. Review below and copy.", "success");
+}
+
+function copyRedline() {
+  var preview = document.getElementById("redline-preview");
+  var htmlContent = preview.innerHTML;
+
+  // Try modern clipboard API first
+  if (navigator.clipboard && navigator.clipboard.write) {
+    try {
+      var blob = new Blob([htmlContent], {type: "text/html"});
+      var textBlob = new Blob([preview.innerText], {type: "text/plain"});
+      var item = new ClipboardItem({
+        "text/html": blob,
+        "text/plain": textBlob
+      });
+      navigator.clipboard.write([item]).then(function() {
+        showStatus("Redline HTML copied to clipboard.", "success");
+      }).catch(function(err) {
+        fallbackCopy(htmlContent);
+      });
+    } catch (e) {
+      fallbackCopy(htmlContent);
+    }
+  } else {
+    fallbackCopy(htmlContent);
+  }
+}
+
+function fallbackCopy(htmlContent) {
+  // Fallback: create temporary element and use execCommand
+  var temp = document.createElement("div");
+  temp.setAttribute("contenteditable", "true");
+  temp.innerHTML = htmlContent;
+  temp.style.position = "fixed";
+  temp.style.left = "-9999px";
+  document.body.appendChild(temp);
+
+  var range = document.createRange();
+  range.selectNodeContents(temp);
+  var sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+
+  try {
+    document.execCommand("copy");
+    showStatus("Redline copied to clipboard (fallback).", "success");
+  } catch (e) {
+    showStatus("Copy failed. Please select the preview text manually and copy.", "error");
+  }
+
+  document.body.removeChild(temp);
+  sel.removeAllRanges();
+}
+
+// =========================================================
+// OFFICE INIT
+// =========================================================
+Office.onReady(function(info) {
+  showStatus("Ready", "info");
+});
+</script>
+</body>
+</html>
