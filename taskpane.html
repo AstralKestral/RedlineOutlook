@@ -185,9 +185,9 @@
 // =========================================================
 // STATE
 // =========================================================
-var baselineHtml = null;     // Draft Redline HTML baseline
-var baselineText = null;     // Draft Redline text baseline
-var editorBaseline = null;   // Live Editor baseline (plain text)
+var baselineHtml = null;
+var baselineText = null;
+var editorBaseline = null;
 
 // =========================================================
 // STATUS BAR
@@ -274,7 +274,6 @@ function similarity(a, b) {
   return union === 0 ? 0 : inter / union;
 }
 
-/** Paragraph-level diff on pre-split text arrays. */
 function diffTextArrays(oldTexts, newTexts) {
   var dp = computeLCS(oldTexts, newTexts);
   var rawOps = backtrack(dp, oldTexts, newTexts);
@@ -300,7 +299,6 @@ function diffTextArrays(oldTexts, newTexts) {
   return merged;
 }
 
-/** Paragraph-level diff from raw text strings. */
 function diffParagraphs(oldText, newText) {
   var oldParas = oldText.split(/\r?\n/);
   var newParas = newText.split(/\r?\n/);
@@ -318,7 +316,6 @@ function diffWords(oldPara, newPara) {
   return backtrack(dp, a, b);
 }
 
-/** Generate clean Calibri redline HTML (plain-text fallback). */
 function generateRedlineHtml(paraOps) {
   var html = '<div style="font-family: Arial, sans-serif; font-size: 10pt; color: #000;">';
   paraOps.forEach(function(op) {
@@ -352,7 +349,7 @@ function generateRedlineHtml(paraOps) {
 }
 
 // =========================================================
-// HTML BLOCK PARSER (FORMAT-PRESERVING)
+// HTML BLOCK PARSER (FORMAT-PRESERVING WITH SKELETON)
 // =========================================================
 
 var BLOCK_TAGS = ["p", "div", "table", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "section", "article", "tr", "hr", "br"];
@@ -361,7 +358,6 @@ function isBlockTag(tagName) {
   return BLOCK_TAGS.indexOf(tagName.toLowerCase()) !== -1;
 }
 
-/** Check if an element is a container (has block-level children) that should be recursed into. */
 function isContainer(el) {
   var tag = el.tagName.toLowerCase();
   if (tag !== "div" && tag !== "section" && tag !== "article" && tag !== "body") return false;
@@ -374,19 +370,24 @@ function isContainer(el) {
   return false;
 }
 
-/** Parse HTML string into array of {html, text} blocks. */
-function parseHtmlToBlocks(html) {
+/** Parse HTML into blocks and a skeleton with comment markers. */
+function parseHtmlWithSkeleton(html) {
   var blocks = [];
+  var blockIndex = 0;
   try {
     var parser = new DOMParser();
     var doc = parser.parseFromString(html, "text/html");
     var body = doc.body;
-    if (!body) return blocks;
+    if (!body) return {blocks: blocks, skeleton: html};
 
     function walk(parent) {
-      var children = parent.childNodes;
-      for (var i = 0; i < children.length; i++) {
-        var node = children[i];
+      // Copy childNodes to a static array since we modify DOM during iteration
+      var childArr = [];
+      for (var c = 0; c < parent.childNodes.length; c++) {
+        childArr.push(parent.childNodes[c]);
+      }
+      for (var i = 0; i < childArr.length; i++) {
+        var node = childArr[i];
         if (node.nodeType === 1) { // Element
           if (isContainer(node)) {
             walk(node);
@@ -394,27 +395,33 @@ function parseHtmlToBlocks(html) {
             var text = (node.textContent || "").replace(/\s+/g, " ").trim();
             if (text.length > 0) {
               blocks.push({html: node.outerHTML, text: text});
+              var marker = doc.createComment("BLOCK_" + blockIndex);
+              node.parentNode.replaceChild(marker, node);
+              blockIndex++;
             }
           }
         } else if (node.nodeType === 3) { // Text node
           var trimmed = (node.textContent || "").replace(/\s+/g, " ").trim();
           if (trimmed.length > 0) {
             blocks.push({html: "<p>" + esc(trimmed) + "</p>", text: trimmed});
+            var marker2 = doc.createComment("BLOCK_" + blockIndex);
+            node.parentNode.replaceChild(marker2, node);
+            blockIndex++;
           }
         }
       }
     }
 
     walk(body);
+    var skeleton = body.innerHTML;
   } catch(e) {
-    // Return empty on parse failure
+    return {blocks: blocks, skeleton: html};
   }
-  return blocks;
+  return {blocks: blocks, skeleton: skeleton};
 }
 
 /** Inject inline style into the opening tag of an HTML block. */
 function injectStyle(blockHtml, stylesToAdd) {
-  // Match the opening tag
   var openTagRegex = /^(<\w[^>]*?)(\/?>)/;
   var match = blockHtml.match(openTagRegex);
   if (!match) {
@@ -425,14 +432,12 @@ function injectStyle(blockHtml, stylesToAdd) {
   var tagEnd = match[2];
   var rest = blockHtml.substring(match[0].length);
 
-  // Check if there's already a style attribute
   var styleRegex = /style\s*=\s*"([^"]*)"/i;
   var styleMatch = tagStart.match(styleRegex);
 
   if (styleMatch) {
-    var existingStyle = styleMatch[1];
-    // Remove trailing semicolon if present, then append
-    var combined = existingStyle.replace(/;\s*$/, "") + "; " + stylesToAdd;
+    var existingStyle = styleMatch[1].replace(/;\s*$/, "");
+    var combined = existingStyle + "; " + stylesToAdd;
     tagStart = tagStart.replace(styleRegex, 'style="' + combined + '"');
   } else {
     tagStart = tagStart + ' style="' + stylesToAdd + '"';
@@ -441,47 +446,91 @@ function injectStyle(blockHtml, stylesToAdd) {
   return tagStart + tagEnd + rest;
 }
 
-/** Generate format-preserving redline HTML from blocks and diff ops. */
-function generateHybridRedlineHtml(oldBlocks, newBlocks, ops) {
-  var parts = [];
+/** Generate format-preserving redline HTML using the skeleton structure. */
+function generateHybridRedlineHtml(oldBlocks, newBlocks, newSkeleton, ops) {
   var oldIdx = 0;
   var newIdx = 0;
 
   var delStyle = "color: #C00000; text-decoration: line-through;";
   var insStyle = "color: #2E75B6; text-decoration: underline;";
 
+  var replacement = {};
+  var deletedBefore = {};
+  var pendingDeletes = [];
+  var trailingDeletes = [];
+
   for (var i = 0; i < ops.length; i++) {
     var op = ops[i];
     if (op.type === "equal") {
+      if (pendingDeletes.length > 0) {
+        deletedBefore[newIdx] = pendingDeletes.join("");
+        pendingDeletes = [];
+      }
       if (newIdx < newBlocks.length) {
-        parts.push(newBlocks[newIdx].html);
+        replacement[newIdx] = newBlocks[newIdx].html;
       }
       oldIdx++;
       newIdx++;
     } else if (op.type === "delete") {
       if (oldIdx < oldBlocks.length) {
-        parts.push(injectStyle(oldBlocks[oldIdx].html, delStyle));
+        pendingDeletes.push(injectStyle(oldBlocks[oldIdx].html, delStyle));
       }
       oldIdx++;
     } else if (op.type === "insert") {
+      if (pendingDeletes.length > 0) {
+        deletedBefore[newIdx] = pendingDeletes.join("");
+        pendingDeletes = [];
+      }
       if (newIdx < newBlocks.length) {
-        parts.push(injectStyle(newBlocks[newIdx].html, insStyle));
+        replacement[newIdx] = injectStyle(newBlocks[newIdx].html, insStyle);
       }
       newIdx++;
     } else if (op.type === "modified") {
-      // Show old block as strikethrough, then new block as underline
+      if (pendingDeletes.length > 0) {
+        deletedBefore[newIdx] = pendingDeletes.join("");
+        pendingDeletes = [];
+      }
+      var modHtml = "";
       if (oldIdx < oldBlocks.length) {
-        parts.push(injectStyle(oldBlocks[oldIdx].html, delStyle));
+        modHtml += injectStyle(oldBlocks[oldIdx].html, delStyle);
       }
       if (newIdx < newBlocks.length) {
-        parts.push(injectStyle(newBlocks[newIdx].html, insStyle));
+        modHtml += injectStyle(newBlocks[newIdx].html, insStyle);
       }
+      replacement[newIdx] = modHtml;
       oldIdx++;
       newIdx++;
     }
   }
 
-  return "<div>" + parts.join("") + "</div>";
+  if (pendingDeletes.length > 0) {
+    trailingDeletes = pendingDeletes;
+  }
+
+  // Replace markers in skeleton from last to first to preserve string positions
+  var result = newSkeleton;
+  for (var n = newBlocks.length - 1; n >= 0; n--) {
+    var marker = "<!--BLOCK_" + n + "-->";
+    var markerPos = result.indexOf(marker);
+    if (markerPos === -1) continue;
+
+    var insertHtml = "";
+    if (deletedBefore[n]) {
+      insertHtml += deletedBefore[n];
+    }
+    if (replacement[n] !== undefined) {
+      insertHtml += replacement[n];
+    } else {
+      insertHtml += newBlocks[n].html;
+    }
+    result = result.substring(0, markerPos) + insertHtml + result.substring(markerPos + marker.length);
+  }
+
+  if (trailingDeletes.length > 0) {
+    result += trailingDeletes.join("");
+  }
+
+  return result;
 }
 
 // =========================================================
@@ -549,30 +598,27 @@ function insertRedline() {
 
             if (preserveFormat) {
               // Format-preserving hybrid approach
-              var oldBlocks = parseHtmlToBlocks(baselineHtml);
-              var newBlocks = parseHtmlToBlocks(currentHtml);
+              var oldParsed = parseHtmlWithSkeleton(baselineHtml);
+              var newParsed = parseHtmlWithSkeleton(currentHtml);
 
-              if (oldBlocks.length === 0 || newBlocks.length === 0) {
-                // Fallback to plain-text if parsing failed
+              if (oldParsed.blocks.length === 0 || newParsed.blocks.length === 0) {
                 showStatus("HTML parsing returned no blocks. Falling back to plain-text mode.", "info");
                 var paraOps = diffParagraphs(baselineText, currentText);
                 redlineHtml = generateRedlineHtml(paraOps);
               } else {
-                // Extract text arrays from blocks
                 var oldTexts = [];
-                for (var a = 0; a < oldBlocks.length; a++) {
-                  oldTexts.push(oldBlocks[a].text);
+                for (var a = 0; a < oldParsed.blocks.length; a++) {
+                  oldTexts.push(oldParsed.blocks[a].text);
                 }
                 var newTexts = [];
-                for (var b = 0; b < newBlocks.length; b++) {
-                  newTexts.push(newBlocks[b].text);
+                for (var b = 0; b < newParsed.blocks.length; b++) {
+                  newTexts.push(newParsed.blocks[b].text);
                 }
 
                 var ops = diffTextArrays(oldTexts, newTexts);
-                redlineHtml = generateHybridRedlineHtml(oldBlocks, newBlocks, ops);
+                redlineHtml = generateHybridRedlineHtml(oldParsed.blocks, newParsed.blocks, newParsed.skeleton, ops);
               }
             } else {
-              // Plain-text fallback (clean Calibri)
               var paraOpsFallback = diffParagraphs(baselineText, currentText);
               redlineHtml = generateRedlineHtml(paraOpsFallback);
             }
